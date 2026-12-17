@@ -2,6 +2,23 @@
 export GOGC=30
 export GOMEMLIMIT=85MiB
 
+# 0. Auto-setup direktori & file repo (aman untuk VPS/container kosong)
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+mkdir -p /etc/noobzvpns /etc/haproxy /run/haproxy /var/log/nginx /etc/xray /root
+
+if [ -f "$REPO_DIR/haproxy.cfg" ] && [ ! -f /etc/haproxy/haproxy.cfg ]; then
+    cp "$REPO_DIR/haproxy.cfg" /etc/haproxy/haproxy.cfg
+fi
+if [ -f "$REPO_DIR/ssh_ws.py" ] && [ ! -f /root/ssh_ws.py ]; then
+    cp "$REPO_DIR/ssh_ws.py" /root/ssh_ws.py
+fi
+
+for cmd in python3 haproxy; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "[WARN] Dependency belum terpasang: $cmd"
+    fi
+done
+
 # Wrapper systemctl ringan untuk status indikator panel
 cat << 'SHIM' > /usr/bin/systemctl
 #!/bin/bash
@@ -44,11 +61,11 @@ case "$ACTION" in
     mkdir -p /run/haproxy /var/log/nginx
     if [ "$SVC" = "haproxy" ] && [ -f /etc/haproxy/haproxy.cfg ]; then
       pkill -x haproxy >/dev/null 2>&1 || true
-      /usr/sbin/# Auto-start SSH-WS bridge on port 8880
-if [ -f /root/ssh_ws.py ] && ! pgrep -f "/root/ssh_ws.py" >/dev/null 2>&1; then
-  setsid -f python3 /root/ssh_ws.py > /tmp/ssh_ws.log 2>&1 < /dev/null
-fi
-haproxy -f /etc/haproxy/haproxy.cfg -D -p /run/haproxy.pid
+            # Auto-start SSH-WS bridge on port 8880
+            if [ -f /root/ssh_ws.py ] && ! pgrep -f "/root/ssh_ws.py" >/dev/null 2>&1; then
+                setsid -f python3 /root/ssh_ws.py > /tmp/ssh_ws.log 2>&1 < /dev/null
+            fi
+            /usr/sbin/haproxy -f /etc/haproxy/haproxy.cfg -D -p /run/haproxy.pid
     elif [ "$SVC" = "nginx" ]; then
       grep -rl '\[::\]:' /etc/nginx/ 2>/dev/null | xargs -r sed -i '/\[::\]:/d'
       pkill -x nginx >/dev/null 2>&1 || true
@@ -84,8 +101,12 @@ fi
 grep -rl '\[::\]:' /etc/nginx/ 2>/dev/null | xargs -r sed -i '/\[::\]:/d'
 /usr/sbin/nginx >/var/log/nginx/startup.log 2>&1 || true
 
-cd /etc/noobzvpns
-NODE_ENV=production /etc/noobzvpns/noobzvpns-api >/var/log/noobzvpns.log 2>&1 &
+if [ -x /etc/noobzvpns/noobzvpns-api ]; then
+    cd /etc/noobzvpns
+    NODE_ENV=production /etc/noobzvpns/noobzvpns-api >/var/log/noobzvpns.log 2>&1 &
+else
+    echo "[WARN] /etc/noobzvpns/noobzvpns-api tidak ditemukan, lewati panel API."
+fi
 
 if [ -n "$CF_TOKEN" ] && ! pgrep -x cloudflared >/dev/null 2>&1; then
   setsid /usr/local/bin/cloudflared tunnel --no-autoupdate run --token "$CF_TOKEN" >/var/log/cloudflared.log 2>&1 &
